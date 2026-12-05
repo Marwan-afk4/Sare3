@@ -12,7 +12,9 @@ use App\Models\DeliveryZonePrice;
 use App\Models\User;
 use App\Models\Zone;
 use App\Services\DeliveryOfferService;
+use App\Services\GeolinkService;
 use App\Services\GoogleApiUsageService;
+use App\Support\MapsProvider;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -534,6 +536,25 @@ class DeliveryController extends Controller
 
     private function googleDistance($fromLat, $fromLng, $toLat, $toLng): array
     {
+        if (MapsProvider::useGeolink()) {
+            try {
+                $pair = app(GeolinkService::class)->pairDistance(
+                    (float) $fromLat,
+                    (float) $fromLng,
+                    (float) $toLat,
+                    (float) $toLng
+                );
+                if ($pair === null) {
+                    return ['error' => 'Unable to calculate route between pickup and dropoff', 'status' => 422];
+                }
+
+                return $pair;
+            } catch (\Exception $e) {
+                Log::error('Delivery GeoLink distance error: ' . $e->getMessage());
+                return ['error' => 'Error calling GeoLink', 'status' => 500];
+            }
+        }
+
         $key = config('services.google.maps_api_key');
         if (!$key) {
             return ['error' => 'Google Maps API key not configured', 'status' => 500];

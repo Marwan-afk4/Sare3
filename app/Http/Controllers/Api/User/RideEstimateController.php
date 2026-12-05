@@ -11,8 +11,10 @@ use App\Models\DriverRideSetting;
 use App\Models\Ride;
 use App\Models\RideEstimate;
 use App\Models\User;
+use App\Services\GeolinkService;
 use App\Services\GoogleApiUsageService;
 use App\Services\RideService;
+use App\Support\MapsProvider;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use App\Helpers\RideHelper;
@@ -77,6 +79,30 @@ class RideEstimateController extends Controller
             if (is_array($cachedRoute) && ($cachedRoute['km'] ?? 0) > 0) {
                 $estimatedKm = (float) $cachedRoute['km'];
                 $estimatedTime = (float) $cachedRoute['minutes'];
+            } elseif (MapsProvider::useGeolink()) {
+                try {
+                    $pair = app(GeolinkService::class)->pairDistance(
+                        (float) $pickupLat,
+                        (float) $pickupLng,
+                        (float) $dropoffLat,
+                        (float) $dropoffLng
+                    );
+
+                    if ($pair === null) {
+                        Log::error('GeoLink could not calculate the ride estimate route');
+                        return response()->json(['message' => 'Unable to calculate route between pickup and dropoff'], 422);
+                    }
+
+                    $estimatedKm = $pair['km'];
+                    $estimatedTime = $pair['minutes'];
+                    Cache::put($routeCacheKey, [
+                        'km' => $estimatedKm,
+                        'minutes' => $estimatedTime,
+                    ], now()->addMinutes(5));
+                } catch (\Exception $e) {
+                    Log::error('Error calling GeoLink for ride estimate: ' . $e->getMessage());
+                    return response()->json(['message' => 'Error calling GeoLink: ' . $e->getMessage()], 500);
+                }
             } else {
             $googleApiKey = config('services.google.maps_api_key');
 
@@ -612,13 +638,15 @@ class RideEstimateController extends Controller
 
     private function routeEstimateCacheKey($pickupLat, $pickupLng, $dropoffLat, $dropoffLng): string
     {
-        return sprintf(
+        $key = sprintf(
             'route_estimate:%s,%s:%s,%s',
             round((float) $pickupLat, 4),
             round((float) $pickupLng, 4),
             round((float) $dropoffLat, 4),
             round((float) $dropoffLng, 4),
         );
+
+        return MapsProvider::useGeolink() ? $key . ':geolink' : $key;
     }
 
     private function driverShortlistCacheKey($rideId): string
@@ -678,6 +706,10 @@ class RideEstimateController extends Controller
             return [];
         }
 
+        if (MapsProvider::useGeolink()) {
+            return $this->rankShortlistByGeolink($pickupLat, $pickupLng, $shortlist);
+        }
+
         $googleApiKey = config('services.google.maps_api_key');
         if (!$googleApiKey) {
             Log::error('Google Maps API key not configured');
@@ -727,6 +759,48 @@ class RideEstimateController extends Controller
             return array_values($shortlist);
         } catch (\Exception $e) {
             Log::error('Distance Matrix shortlist error: ' . $e->getMessage());
+            return array_map(fn ($driver) => $this->withStraightLineEta($driver), $shortlist);
+        }
+    }
+
+    private function rankShortlistByGeolink($pickupLat, $pickupLng, array $shortlist): array
+    {
+        $origins = array_map(
+            fn ($driver) => [$driver['latitude'], $driver['longitude']],
+            $shortlist
+        );
+
+        try {
+            $cells = app(GeolinkService::class)->matrixToDestination(
+                $origins,
+                (float) $pickupLat,
+                (float) $pickupLng
+            );
+            if ($cells === null) {
+                Log::warning('GeoLink distance matrix shortlist failed, using straight-line order');
+                return array_map(fn ($driver) => $this->withStraightLineEta($driver), $shortlist);
+            }
+
+            foreach ($shortlist as $i => &$driver) {
+                $cell = $cells[$i] ?? ['ok' => false];
+                if ($cell['ok']) {
+                    $seconds = (int) $cell['duration_seconds'];
+                    $driver['eta_time'] = $seconds;
+                    $driver['eta_seconds'] = $seconds;
+                    $driver['eta_minutes'] = round($seconds / 60, 1);
+                    $driver['distance_text'] = $cell['distance_text'] !== '' ? $cell['distance_text'] : 'N/A';
+                    $driver['distance_value'] = $cell['distance_meters'];
+                } else {
+                    $driver = $this->withStraightLineEta($driver);
+                }
+            }
+            unset($driver);
+
+            usort($shortlist, fn ($a, $b) => ($a['eta_time'] ?? PHP_INT_MAX) <=> ($b['eta_time'] ?? PHP_INT_MAX));
+
+            return array_values($shortlist);
+        } catch (\Exception $e) {
+            Log::error('GeoLink distance matrix shortlist error: ' . $e->getMessage());
             return array_map(fn ($driver) => $this->withStraightLineEta($driver), $shortlist);
         }
     }

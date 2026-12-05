@@ -49,6 +49,11 @@ return [
         'api_key' => env('GOOGLE_MAPS_API_KEY'),
     ],
 
+    'geolink' => [
+        'key' => env('GEOLINK_API_KEY'),
+        'base_url' => env('GEOLINK_BASE_URL', 'https://geolink-eg.com'),
+    ],
+
     'firebase' => [
         'database_url' => env('FIREBASE_DATABASE_URL'),
         'secret' => env('FIREBASE_SECRET'),
