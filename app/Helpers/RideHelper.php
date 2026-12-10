@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Log;
 
 class RideHelper
 {
-    private static string $googleApiKey = 'AIzaSyBQpCJAXkrWtiIQfmKdWUyClvjagGoxotY';
+    private static string $googleApiKey = 'AIzaSyA6z4iBI-SZSzAZ0WuyxhTl3OdV04SJoSg';
 
     private static int $snapBatchSize = 90; // smaller to allow overlap
     private static int $httpTimeout = 12;
